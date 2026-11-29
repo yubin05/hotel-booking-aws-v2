@@ -1,5 +1,7 @@
 # 인수인계: 서울 실제 장애(DB까지) RPO 드릴 계획 (2026-11-29 일 13:00~, Claude)
 
+> **완료 (2026-11-29 20:40):** 실제 유실 1건(RPO 약 1초) · RTO 13분 36초, 1회로 마무리(사용자 결정). 결과는 [region-drill.md "결과 — 11-29"](experiments/region-drill.md), 인프라는 21:04에 모두 내림. 아래는 실행 전 계획 기록
+
 ## 0. 지금 상태 (11-28 18:25 기준)
 - **인프라 전부 내림:** 서울 · global · 도쿄 state 0, EC2 · RDS · NAT 0. 남은 것은 상시 bootstrap뿐
 - tfvars(집 PC): 서울 `multi_az = true`만, 도쿄 `multi_az = true`(standby가 지움). 실험용 `rds_enhanced_monitoring` 줄은 지움 → Standby 관제가 필요하면 서울 · 도쿄에 다시 `rds_enhanced_monitoring = true`
