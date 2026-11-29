@@ -89,12 +89,18 @@ fis_start() { # $1 기간(ISO, 예 PT90M), 나머지: 서브넷 ARN → 실험 I
   tid=$(in_region "$SEOUL" fis create-experiment-template --cli-input-json "$(node -e '
     const [dur, role, ...arns] = process.argv.slice(1);
     console.log(JSON.stringify({ description: "region drill: cut Seoul subnets", roleArn: role, stopConditions: [{ source: "none" }],
-      targets: { subnets: { resourceType: "aws:ec2:subnet", resourceArns: arns, selectionMode: "ALL" } },
-      actions: { cut: { actionId: "aws:network:disrupt-connectivity", parameters: { duration: dur, scope: "all" }, targets: { Subnets: "subnets" } } },
+      // 대상 하나에 ARN 5개까지(11-29 ServiceQuotaExceeded) → 3개씩 나눠 대상 · 동작을 여러 개로, 동시에 시작
+      ...(() => { const t = {}, a = {}; for (let i = 0; i < arns.length; i += 3) { const k = "s" + i / 3;
+        t[k] = { resourceType: "aws:ec2:subnet", resourceArns: arns.slice(i, i + 3), selectionMode: "ALL" };
+        a["cut" + i / 3] = { actionId: "aws:network:disrupt-connectivity", parameters: { duration: dur, scope: "all" }, targets: { Subnets: k } }; }
+        return { targets: t, actions: a }; })(),
       tags: { Name: "hotel-booking-aws-v2-region-drill" } }));' "$dur" "arn:aws:iam::$acct:role/$CLUSTER-fis" "$@")" --query 'experimentTemplate.id' --output text)
+  [[ $tid == EXT* ]] || { echo "FIS 템플릿 만들기 실패" >&2; return 1; }
   eid=$(in_region "$SEOUL" fis start-experiment --experiment-template-id "$tid" --query 'experiment.id' --output text)
-  for _ in $(seq 40); do # 차단이 실제로 걸릴 때까지(action running)
-    st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.actions.cut.state.status' --output text)
+  for _ in $(seq 40); do # 차단이 실제로 걸릴 때까지(동작 모두 running)
+    st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.actions.*.state.status' --output text | tr '	' '
+' | sort -u | tr '
+' ' ' | sed 's/ $//')
     [ "$st" = running ] && break
     [[ $st == failed || $st == cancelled ]] && { echo "FIS 실패: $(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.state.reason' --output text)" >&2; return 1; }
     sleep 3
