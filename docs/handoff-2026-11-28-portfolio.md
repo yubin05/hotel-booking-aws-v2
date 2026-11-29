@@ -1,5 +1,7 @@
 # 인수인계: 도쿄 DR 최종 재측정 3회 → 포트폴리오 · Cloud Lab 갱신 (2026-11-28, Claude → Codex)
 
+> **11-29에 나눠서 대체:** 포트폴리오는 [handoff-2026-11-29-portfolio.md](handoff-2026-11-29-portfolio.md), Cloud Lab은 [handoff-2026-11-29-cloudlab.md](handoff-2026-11-29-cloudlab.md). 이 문서는 기록으로 둔다
+
 ## 1. 결론 (바깥에 쓸 숫자)
 
 - **최종 조건 3회 모두 목표 충족: RTO 중앙 12분 37초(최대 13분 22초), 목표 RTO 15분(장애 선언 기준) · RPO 1분** ([ADR-082](04-decisions.md#adr-082))
