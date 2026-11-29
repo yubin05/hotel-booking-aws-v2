@@ -1829,5 +1829,6 @@
 - **같이 적는 것 · 받아들인 위험:**
   - AWS 정의의 RTO는 *"between the interruption of service and restoration of service"*([AWS DR 백서](https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/business-continuity-plan-bcp.html))로 장애 시작부터다. 그 기준 예상은 감지 6분 11초(실측) + 판단 최대 10분(ADR-079 선언 기준) + 복구 12분 37초 ≈ **약 29분**. 15분은 "선언부터"라는 기준점을 항상 같이 쓴다
   - 여유가 작다: 최대 회차 13분 22초 → 1분 38초. 가장 긴 길인 VPC origin 생성이 8분 17초 ~ 9분 12초로 흔들림
+  - **RPO 실측 (11-29, 1회):** 도쿄 복제를 멈춰 "서울 DB가 죽은 순간"을 만들고 서울 서브넷 6개 차단 + 부하 1,000명 → 실제 유실 1건(죽기 약 1초 전 예약), RTO 13분 36초. 목표 RPO 1분 충족([5단계 기록](experiments/region-drill.md))
   - 장애 시작부터도 15분 안을 노리려면 다음 후보: ① VPC origin과 그 대상 ALB를 standby에 미리(복구 약 5분대 가설, ALB 상시 비용) ② 경보 조건 단축(1분 × 2 등, 거짓 알림 증가) ③ 판단 시간 단축(선언 기준 조정)
 
