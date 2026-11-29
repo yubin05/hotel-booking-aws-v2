@@ -6,6 +6,8 @@
 #   bash drill/region.sh seoul-up   중간에 멈췄을 때 서울 앱을 다시 2 ~ 4로 (global은 terraform apply로 서울에)
 #   bash drill/region.sh seoul-down 서울 앱만 0으로(점검 안내 페이지 확인, ADR-070). 되돌리기는 seoul-up
 #   FAULT=network bash drill/region.sh run   장애를 "서울 서브넷 6개 네트워크 차단"(AWS FIS)으로: ALB · ECS · DB · NAT를 한꺼번에 끊고 앱은 그대로 둠(11-29)
+#   STOP_REPLICATION=1 FAULT=network TOKYO_WANT=37 bash drill/region.sh run   위 + 차단 직전 도쿄 복제본에서 복제를 멈춤(서울 DB가 그 순간 죽은 것과 같게).
+#        도쿄에 sql 태스크용 12개(공용 서브넷 · 클러스터 · sql 태스크 정의 · 앱 보안 그룹)를 미리 만들어 둬야 함 → 도쿄 ① plan이 49 − 12 = 37
 #   bash drill/region.sh cut-smoke  서울 DB 서브넷만 5분 차단하며 도쿄 복제 상태를 20초마다 기록(복제도 끊기는지 스모크)
 #   bash drill/region.sh cut-stop <실험 ID>   차단을 손으로 풀 때(run이 중간에 멈췄을 때)
 # 결과: drill/results/region-<시각>/ writer.log(손님 쪽), marks.log · steps.log(단계 시각), db-state.log(도쿄 DB 상태 10초마다), tokyo-check.txt(승격 DB 확인),
@@ -191,6 +193,24 @@ run() {
   # 복제본이 손님 가입 · 첫 쓰기를 받을 시간. 복제 지연은 문서에 숫자가 없어 장애 선언 때의 ReplicaLag로 잰다
   sleep 60
 
+  # ①-2 복제 멈춤 (11-29): 서브넷 차단으로는 서울 → 도쿄 복제가 안 끊김(cut-smoke: 차단 6분 동안 ReplicaLag 0.0 · replicating).
+  #      도쿄 복제본에서 직접 멈춰 "서울 DB가 이 순간 죽음"을 만든다. 멈춘 시각(DB 시계) 전에 서울에 저장됐는데 도쿄에 없는 예약 = 실제 유실
+  local cut_at=
+  if [ -n "${STOP_REPLICATION:-}" ]; then
+    lag=$(in_region "$TOKYO" cloudwatch get-metric-statistics --namespace AWS/RDS --metric-name ReplicaLag --dimensions "Name=DBInstanceIdentifier,Value=$CLUSTER"       --start-time "$(date -u -d '-5 min' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" --period 60 --statistics Maximum --query 'sort_by(Datapoints, &Timestamp)[-1].Maximum' --output text) || lag=-
+    mark replica_lag_before_stop_s "$lag"
+    local pub sg
+    pub=$(in_region "$TOKYO" ec2 describe-subnets --filters "Name=tag:Name,Values=$CLUSTER-public-*" --query 'Subnets[].SubnetId' --output text | tr '	' ',')
+    sg=$(in_region "$TOKYO" ec2 describe-security-groups --filters "Name=group-name,Values=$CLUSTER-app" --query 'SecurityGroups[0].GroupId' --output text)
+    printf '%s
+' "CALL mysql.rds_stop_replication;" "SELECT CONCAT('STOPPED_AT=', DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%d %H:%i:%s')) AS s;" >"$OUT/stop.sql"
+    mark stop_replication_start
+    TASK_NET="{\"awsvpcConfiguration\":{\"subnets\":[\"${pub//,/\",\"}\"],\"securityGroups\":[\"$sg\"],\"assignPublicIp\":\"ENABLED\"}}"       REGION=$TOKYO bash ../migration/sql.sh "$OUT/stop.sql" | tee "$OUT/stop-replication.txt"
+    cut_at=$(grep -o 'STOPPED_AT=[0-9: -]*' "$OUT/stop-replication.txt" | head -1 | cut -d= -f2)
+    [ -n "$cut_at" ] || { echo "복제 멈춤 시각을 못 읽음 ($OUT/stop-replication.txt)" >&2; exit 1; }
+    mark replication_stopped "$cut_at"
+  fi
+
   # ② 장애 선언: 서울 앱을 멈춘다(장애 흉내). 실제 장애면 이 순간 복제가 끊긴다
   mark t0
   local fis_ids=
@@ -219,7 +239,7 @@ run() {
   # 11-25 요청 수 정책 +1 (ADR-078), v3 경보 -3 (ADR-079) = 46 + Valkey 캐시 · 보안 그룹 · 접근 규칙 3 (ADR-081, 빈 도쿄 plan 56 확인)
   local n=49
   grep -qE '^valkey[[:space:]]*=[[:space:]]*false' "$INFRA/tokyo/terraform.tfvars" && n=46
-  tf_apply tokyo tokyo "Plan: $n to add, 1 to change, 0 to destroy."
+  tf_apply tokyo tokyo "Plan: ${TOKYO_WANT:-$n} to add, 1 to change, 0 to destroy."
 
   # ④ 승격 DB 확인(도쿄 안 sql 태스크): 장애 선언 전 손님 쓰기가 몇 번까지 들어 있나 + 주요 표 행 수
   #    created_at < t0: 되돌리기 전에 다시 셀 때도 도쿄에서 새로 받은 예약이 섞이지 않게 (DB 시각은 UTC)
@@ -227,7 +247,7 @@ run() {
 SELECT COUNT(*) AS drill_bookings, COALESCE(MAX(CAST(SUBSTRING_INDEX(idempotency_key, '-', -1) AS UNSIGNED)), 0) AS max_seq
   FROM bookings WHERE idempotency_key LIKE 'drill-$run_id-%' AND created_at < '$(date -u -d "@$((t0 / 1000))" '+%F %T')';
 SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM hotels) AS hotels, (SELECT COUNT(*) FROM bookings) AS bookings;
-SELECT CONCAT('BEFORE_T0=', COUNT(*)) AS all_bookings_before_t0 FROM bookings WHERE created_at < '$(date -u -d "@$((t0 / 1000))" '+%F %T')';
+SELECT CONCAT('BEFORE_T0=', COUNT(*)) AS all_bookings_before_t0 FROM bookings WHERE created_at < '${cut_at:-$(date -u -d "@$((t0 / 1000))" '+%F %T')}';
 SQL
   check() {
     REGION=$TOKYO bash ../migration/sql.sh "$OUT/check.sql" | tee "$OUT/tokyo-check.txt" || return 1
