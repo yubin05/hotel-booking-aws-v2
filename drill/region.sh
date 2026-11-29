@@ -99,7 +99,8 @@ fis_start() { # $1 기간(ISO, 예 PT90M), 나머지: 서브넷 ARN → 실험 I
   eid=$(in_region "$SEOUL" fis start-experiment --experiment-template-id "$tid" --query 'experiment.id' --output text)
   [[ $eid == EXP* ]] || { echo "FIS 실험 시작 실패" >&2; return 1; }
   for _ in $(seq 40); do # 차단이 실제로 걸릴 때까지(동작 모두 running)
-    st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.actions.*.state.status' --output text | tr '	' '
+    # actions는 이름이 키인 맵 → values()로 꺼냄(11-29: actions.*.state.status가 None이라 걸린 차단을 실패로 봄)
+    st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'values(experiment.actions)[].state.status' --output text | tr '	' '
 ' | sort -u | tr '
 ' ' ' | sed 's/ $//')
     [ "$st" = running ] && break
