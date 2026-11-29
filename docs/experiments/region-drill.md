@@ -108,6 +108,23 @@
 | 되돌리기 중 알림 | 되돌리기 6분 > 감지 4.5분 | ALARM 1번 → 서울 복귀 뒤 OK |
 | 예상 RPO · 체크섬 · 중복 | | 0.0초 · 12개 일치 · 0 |
 
+## 11-29 서울 통째 차단 회차 계획 (실행 전)
+
+11-28 3회는 서울 앱 0대만이라 서울 DB가 살아 복제가 이어졌다(RPO는 선언 순간 `ReplicaLag` 추정). 사용자 요청으로 **서울 DB · ECS · ALB를 확실히 끊고 부하 중 실제 유실을 센다.** 실행: `FAULT=network bash drill/region.sh run`.
+
+- **장애:** t0에 AWS FIS `aws:network:disrupt-connectivity`(`scope=all`)로 서울 서브넷 6개(public · app · db × AZ 2) 차단. 앱은 끄지 않음. 끝나면 *"FIS deletes the cloned network ACL and restores the original network ACL association"*([FIS 문서](https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html)). 동작 1분당 $0.10([요금](https://aws.amazon.com/fis/pricing))
+- **부하:** 발생기에서 `realistic.js` 1,000명 유지(t0 전부터 되돌리기 뒤까지)
+- **실제 유실:** 차단을 푼 뒤 되돌리기 전에 "t0 이전에 만든 예약 수: 서울 − 도쿄"(측정기 + 부하 손님 전체)
+- **문서로 못 정한 것:** 서울 DB 서브넷 차단이 서울 → 도쿄 복제도 끊는지(RDS 문서에 경로 없음, 원본 VPC ACL을 거친다는 힌트만 — [리전 간 복제본](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.XRgn.html)) → 본 회차 전 `region.sh cut-smoke`(DB 서브넷만 5분)로 도쿄 `ReplicaLag` · 복제 상태를 봄
+
+| 예측 (실행 전) | Claude (가설) |
+|---|---|
+| 스모크: 차단 중 도쿄 `ReplicaLag` | 1초씩 계속 늘어남(RDS 하트비트가 안 넘어옴) → 복제도 끊김 |
+| 선언 때 `ReplicaLag` (부하 1,000명) | 0 ~ 2초 |
+| 실제 유실 (t0 이전 예약, 서울 − 도쿄) | 0 ~ 수 건 |
+| RTO | 11-28과 비슷(13분 안팎). 도쿄 첫 예약은 부하 때문에 조금 늦을 수 있음 |
+| DR 알림 | 앱 0대 때와 같은 약 6분 |
+
 ## 결과 — 11-28 재측정 (NAT 2 · Multi-AZ 보강 · DR 알림 · 도쿄 Valkey 조건, 11-22와 섞지 않음)
 
 **3회 종합 (2026-11-28): 목표 RTO 15분 · RPO 1분을 3회 모두 충족.** 손님 기준 RTO 중앙 **756.9초(12분 37초)**, 최대 801.9초. 장애 선언 때 복제 지연 3회 모두 **0.0초**, 체크섬 13개 표 일치 · 중복 예약 0(3회). 도쿄 DB Multi-AZ 보강은 중앙 9분 53초, 그동안 손님 쓰기 실패 3회 모두 0. 병목은 그대로 CloudFront VPC origin(8분 17초 ~ 9분 12초).

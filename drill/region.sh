@@ -163,7 +163,8 @@ run() {
   local bucket=hotel-booking-aws-v2-migration-$(cut -d: -f5 <<<"$arn")-$SEOUL-an # bootstrap migration.tf
 
   # 0) 사전: 서울이 손님을 받는 중, 도쿄는 standby(서울 DB의 복제본만)
-  [ "$(code "$BASE/api/health/deep")" = 200 ] || { echo "새 주소가 안 뜸: 서울 · global 먼저" >&2; exit 1; }
+  local ok=0 _i; for _i in 1 2 3; do [ "$(code "$BASE/api/health/deep")" = 200 ] && { ok=1; break; }; sleep 3; done # 부하 중 가끔 무응답(11-29)
+  [ $ok = 1 ] || { echo "새 주소가 안 뜸: 서울 · global 먼저" >&2; exit 1; }
   [[ "$(tokyo_db)" == "available arn:"* ]] || { echo "도쿄가 대기 상태(복제본 available)가 아님: $(tokyo_db) → bash drill/region.sh standby" >&2; exit 1; }
   # 도쿄 경보가 보낼 주제(bootstrap). 없으면 RTO 도중 apply가 멈출 수 있어 미리 막음 (ADR-073)
   in_region "$TOKYO" sns get-topic-attributes --topic-arn "arn:aws:sns:$TOKYO:$(cut -d: -f5 <<<"$arn"):$CLUSTER-alerts" >/dev/null ||
