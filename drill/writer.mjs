@@ -35,7 +35,13 @@ async function call(method, path, body, headers = {}) {
 const log = (kind, seq, r, id = '-') => appendFileSync(out, `${Date.now()}\t${kind}\t${seq}\t${r.status}\t${r.ms}\t${r.servedBy}\t${id}\n`);
 
 // 준비: 가입 → 로그인 → 2인 객실 목록. 여기서 실패하면 드릴 시작 전이라 멈춤
-const reg = await call('POST', '/api/auth/register', { email, password: PASSWORD, name: '드릴 손님' });
+// 부하 중에는 가입이 가끔 응답 없이 멈춤(11-29 1,000명: 3번 중 2번 30초 무응답) → 준비 단계만 몇 번 다시
+let reg;
+for (let i = 0; i < 8; i++) {
+  reg = await call('POST', '/api/auth/register', { email, password: PASSWORD, name: '드릴 손님' });
+  if (reg.status === 201) break;
+  await new Promise((r) => setTimeout(r, 3000));
+}
 assert.equal(reg.status, 201, `가입 실패 ${reg.status}`);
 let token;
 let lastLogin = 0;

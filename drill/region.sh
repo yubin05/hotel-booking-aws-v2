@@ -173,8 +173,13 @@ run() {
   node writer.mjs "$OUT/writer.log" "$BASE" >"$OUT/writer.out" 2>&1 &
   echo $! >"$OUT/writer.pid"
   trap 'echo "멈춤(위 단계). 측정기는 계속 돎 → 남은 단계를 손으로 끝낸 뒤 bash drill/region.sh stop drill/$OUT. 서울로 되돌리기: bash drill/region.sh seoul-up → cd infra/global && terraform apply" >&2' ERR
-  sleep 8
-  kill -0 "$(cat "$OUT/writer.pid")" 2>/dev/null || { cat "$OUT/writer.out" >&2; exit 1; }
+  # 측정기 준비(가입 · 로그인 · 객실 목록)가 끝나 실행 ID를 쓸 때까지. 부하 중엔 가입을 다시 시도해 길어질 수 있음(11-29)
+  for _ in $(seq 60); do
+    grep -q '^# run=' "$OUT/writer.log" 2>/dev/null && break
+    kill -0 "$(cat "$OUT/writer.pid")" 2>/dev/null || { cat "$OUT/writer.out" >&2; exit 1; }
+    sleep 2
+  done
+  grep -q '^# run=' "$OUT/writer.log" || { echo "측정기 준비가 2분 안에 안 끝남" >&2; exit 1; }
   # 평소 사용자 권한으로 10초마다 도쿄 DB 상태. Terraform 대기와 따로 "DB를 쓸 수 있게 된 시각"(승격 끝 = available + 원본 없음)을 남김
   (
     set +e
@@ -264,7 +269,7 @@ SQL
   tfvar global active_region "\"$TOKYO\"" # 전환한 동안 손으로 하는 global apply도 도쿄를 유지
   tf_apply global global_to_tokyo "Plan: 1 to add, 1 to change, 1 to destroy."
   # ⑥ 손님 쓰기가 도쿄 앱에서 성공 = 복구 끝
-  wait_for "도쿄에서 손님 쓰기 성공" 900 write_ok_in "$t0" "$TOKYO"
+  wait_for "도쿄에서 손님 쓰기 성공" 1800 write_ok_in "$t0" "$TOKYO" # 부하 중이면 도쿄 서버가 2대에서 늘어나는 동안 늦어짐(11-29)
   mark rto_end
   mark human_wait_sec "$HUMAN"
   local rto=$((($(mark_ms rto_end) - t0) / 1000))
