@@ -97,14 +97,17 @@ fis_start() { # $1 기간(ISO, 예 PT90M), 나머지: 서브넷 ARN → 실험 I
       tags: { Name: "hotel-booking-aws-v2-region-drill" } }));' "$dur" "arn:aws:iam::$acct:role/$CLUSTER-fis" "$@")" --query 'experimentTemplate.id' --output text)
   [[ $tid == EXT* ]] || { echo "FIS 템플릿 만들기 실패" >&2; return 1; }
   eid=$(in_region "$SEOUL" fis start-experiment --experiment-template-id "$tid" --query 'experiment.id' --output text)
+  [[ $eid == EXP* ]] || { echo "FIS 실험 시작 실패" >&2; return 1; }
   for _ in $(seq 40); do # 차단이 실제로 걸릴 때까지(동작 모두 running)
     st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.actions.*.state.status' --output text | tr '	' '
 ' | sort -u | tr '
 ' ' ' | sed 's/ $//')
     [ "$st" = running ] && break
-    [[ $st == failed || $st == cancelled ]] && { echo "FIS 실패: $(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.state.reason' --output text)" >&2; return 1; }
+    [[ $st == *failed* || $st == *cancelled* ]] && { echo "FIS 실패: $(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.state.reason' --output text)" >&2; return 1; }
     sleep 3
   done
+  # $( ) 안에서는 set -e가 안 먹어(11-29: 템플릿 실패를 못 잡고 차단 없이 도쿄 apply까지 감) → 결과를 직접 확인
+  [ "$st" = running ] || { echo "FIS 차단이 안 걸림(상태: ${st:-없음}, 실험 ${eid:-없음})" >&2; return 1; }
   echo "$eid $tid"
 }
 fis_stop() { # $1 실험 ID, $2 템플릿 ID(있으면 지움): 원래 NACL로 돌아올 때까지
@@ -230,7 +233,7 @@ run() {
     local arns; arns=$(seoul_subnets '*')
     [ "$(wc -w <<<"$arns")" = 6 ] || { echo "서울 서브넷 6개가 아님: $arns" >&2; exit 1; }
     # shellcheck disable=SC2086
-    fis_ids=$(fis_start PT90M $arns) # 90분 뒤엔 FIS가 스스로 풂(되돌리기 전에 멈추는 게 정상)
+    fis_ids=$(fis_start PT90M $arns) || { echo "서울 차단 실패 → 멈춤(도쿄는 아직 대기 상태)" >&2; exit 1; } # 90분 뒤엔 FIS가 스스로 풂
     mark fis_cut "$fis_ids"
     trap 'echo "멈춤. 서울 차단 중이면: bash drill/region.sh cut-stop '"${fis_ids%% *}"' → seoul-up → global apply" >&2' ERR
   else
