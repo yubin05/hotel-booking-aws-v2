@@ -5,6 +5,9 @@
 #   bash drill/region.sh stop <결과 폴더>   run이 중간에 멈췄을 때: 남은 단계를 손으로 끝낸 뒤 계속 도는 측정기 · DB 상태 기록기를 끝내고 보고서
 #   bash drill/region.sh seoul-up   중간에 멈췄을 때 서울 앱을 다시 2 ~ 4로 (global은 terraform apply로 서울에)
 #   bash drill/region.sh seoul-down 서울 앱만 0으로(점검 안내 페이지 확인, ADR-070). 되돌리기는 seoul-up
+#   FAULT=network bash drill/region.sh run   장애를 "서울 서브넷 6개 네트워크 차단"(AWS FIS)으로: ALB · ECS · DB · NAT를 한꺼번에 끊고 앱은 그대로 둠(11-29)
+#   bash drill/region.sh cut-smoke  서울 DB 서브넷만 5분 차단하며 도쿄 복제 상태를 20초마다 기록(복제도 끊기는지 스모크)
+#   bash drill/region.sh cut-stop <실험 ID>   차단을 손으로 풀 때(run이 중간에 멈췄을 때)
 # 결과: drill/results/region-<시각>/ writer.log(손님 쪽), marks.log · steps.log(단계 시각), db-state.log(도쿄 DB 상태 10초마다), tokyo-check.txt(승격 DB 확인),
 #       lost-in-seoul.txt(대조: 서울에만 있던 쓰기), dump.log · restore.log(되돌리기 체크섬), tf-*.log(plan · apply 출력), report.md
 # 필요: 서울 · global이 떠 있고 도쿄는 standby, 평소 사용자 로그인(Terraform · DB 상태 기록) + 관리자 로그인(aws)
@@ -74,6 +77,52 @@ tfvar() { # $1 루트, $2 변수 이름, $3 HCL 값(따옴표 포함, 없으면 
   if [ -n "${3:-}" ]; then echo "$2 = $3" >>"$f"; fi
 }
 
+# AWS FIS 서브넷 차단 (11-29, bootstrap fis.tf 역할). 서브넷은 매일 새로 생겨 템플릿을 실험 때 만들고 지움
+seoul_subnets() { # $1 이름 패턴(예: '*' 또는 db) → 서울 서브넷 ARN들
+  in_region "$SEOUL" ec2 describe-subnets --filters "Name=tag:Name,Values=$CLUSTER-$1-*" --query 'Subnets[].SubnetArn' --output text | tr '	' ' '
+}
+fis_start() { # $1 기간(ISO, 예 PT90M), 나머지: 서브넷 ARN → 실험 ID 출력
+  local dur=$1 acct tid eid st; shift
+  acct=$(cut -d: -f5 <<<"$1")
+  tid=$(in_region "$SEOUL" fis create-experiment-template --cli-input-json "$(node -e '
+    const [dur, role, ...arns] = process.argv.slice(1);
+    console.log(JSON.stringify({ description: "region drill: cut Seoul subnets", roleArn: role, stopConditions: [{ source: "none" }],
+      targets: { subnets: { resourceType: "aws:ec2:subnet", resourceArns: arns, selectionMode: "ALL" } },
+      actions: { cut: { actionId: "aws:network:disrupt-connectivity", parameters: { duration: dur, scope: "all" }, targets: { Subnets: "subnets" } } },
+      tags: { Name: "hotel-booking-aws-v2-region-drill" } }));' "$dur" "arn:aws:iam::$acct:role/$CLUSTER-fis" "$@")" --query 'experimentTemplate.id' --output text)
+  eid=$(in_region "$SEOUL" fis start-experiment --experiment-template-id "$tid" --query 'experiment.id' --output text)
+  for _ in $(seq 40); do # 차단이 실제로 걸릴 때까지(action running)
+    st=$(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.actions.cut.state.status' --output text)
+    [ "$st" = running ] && break
+    [[ $st == failed || $st == cancelled ]] && { echo "FIS 실패: $(in_region "$SEOUL" fis get-experiment --id "$eid" --query 'experiment.state.reason' --output text)" >&2; return 1; }
+    sleep 3
+  done
+  echo "$eid $tid"
+}
+fis_stop() { # $1 실험 ID, $2 템플릿 ID(있으면 지움): 원래 NACL로 돌아올 때까지
+  local st
+  in_region "$SEOUL" fis stop-experiment --id "$1" >/dev/null 2>&1 || true
+  for _ in $(seq 60); do
+    st=$(in_region "$SEOUL" fis get-experiment --id "$1" --query 'experiment.state.status' --output text)
+    [[ $st == stopped || $st == completed || $st == failed ]] && break
+    sleep 3
+  done
+  [ -n "${2:-}" ] && in_region "$SEOUL" fis delete-experiment-template --id "$2" >/dev/null 2>&1 || true
+  echo "$st"
+}
+cut_smoke() { # DB 서브넷만 5분 차단 → 도쿄 복제 지연 · 상태를 20초마다. 지연이 계속 늘면 복제도 끊긴 것
+  local arns ids lag info
+  arns=$(seoul_subnets db); [ "$(wc -w <<<"$arns")" = 2 ] || { echo "서울 DB 서브넷 2개가 아님: $arns" >&2; exit 1; }
+  # shellcheck disable=SC2086
+  ids=$(fis_start PT5M $arns); echo "$(date +%T) 차단 시작 $ids"
+  for _ in $(seq 18); do
+    lag=$(in_region "$TOKYO" cloudwatch get-metric-statistics --namespace AWS/RDS --metric-name ReplicaLag --dimensions "Name=DBInstanceIdentifier,Value=$CLUSTER"       --start-time "$(date -u -d '-3 min' +%FT%TZ)" --end-time "$(date -u +%FT%TZ)" --period 60 --statistics Maximum --query 'sort_by(Datapoints, &Timestamp)[-1].[Timestamp,Maximum]' --output text)
+    info=$(in_region "$TOKYO" rds describe-db-instances --db-instance-identifier "$CLUSTER" --query 'DBInstances[0].StatusInfos[0].[Status,Normal,Message]' --output text)
+    echo "$(date +%T) ReplicaLag $lag | 복제 상태 $info"
+    sleep 20
+  done
+  echo "$(date +%T) 실험 $(fis_stop $ids)"
+}
 tokyo_db() { in_region "$TOKYO" rds describe-db-instances --db-instance-identifier "$CLUSTER" --query 'DBInstances[0].[DBInstanceStatus,ReadReplicaSourceDBInstanceIdentifier]' --output text 2>/dev/null | tr '\t' ' '; }
 
 standby() { # 도쿄 = 서울 DB의 읽기 복제본 + 그 DB가 놓일 네트워크(7개). 나머지 도쿄 인프라는 장애 선언 뒤 run이 만든다
@@ -144,7 +193,17 @@ run() {
 
   # ② 장애 선언: 서울 앱을 멈춘다(장애 흉내). 실제 장애면 이 순간 복제가 끊긴다
   mark t0
-  scale_app "$SEOUL" 0 0 0
+  local fis_ids=
+  if [ "${FAULT:-app}" = network ]; then
+    local arns; arns=$(seoul_subnets '*')
+    [ "$(wc -w <<<"$arns")" = 6 ] || { echo "서울 서브넷 6개가 아님: $arns" >&2; exit 1; }
+    # shellcheck disable=SC2086
+    fis_ids=$(fis_start PT90M $arns) # 90분 뒤엔 FIS가 스스로 풂(되돌리기 전에 멈추는 게 정상)
+    mark fis_cut "$fis_ids"
+    trap 'echo "멈춤. 서울 차단 중이면: bash drill/region.sh cut-stop '"${fis_ids%% *}"' → seoul-up → global apply" >&2' ERR
+  else
+    scale_app "$SEOUL" 0 0 0
+  fi
   t0=$(mark_ms t0)
   # 예상 RPO = 장애 선언 때 복제 지연(초). 드릴에선 서울 DB가 살아 있어 선언 뒤에도 복제가 따라와 실제 잃은 쓰기는 0에 가깝게 나온다(한계, region-drill.md)
   lag=$(in_region "$TOKYO" cloudwatch get-metric-statistics --namespace AWS/RDS --metric-name ReplicaLag --dimensions "Name=DBInstanceIdentifier,Value=$CLUSTER" \
@@ -168,11 +227,14 @@ run() {
 SELECT COUNT(*) AS drill_bookings, COALESCE(MAX(CAST(SUBSTRING_INDEX(idempotency_key, '-', -1) AS UNSIGNED)), 0) AS max_seq
   FROM bookings WHERE idempotency_key LIKE 'drill-$run_id-%' AND created_at < '$(date -u -d "@$((t0 / 1000))" '+%F %T')';
 SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM hotels) AS hotels, (SELECT COUNT(*) FROM bookings) AS bookings;
+SELECT CONCAT('BEFORE_T0=', COUNT(*)) AS all_bookings_before_t0 FROM bookings WHERE created_at < '$(date -u -d "@$((t0 / 1000))" '+%F %T')';
 SQL
   check() {
     REGION=$TOKYO bash ../migration/sql.sh "$OUT/check.sql" | tee "$OUT/tokyo-check.txt" || return 1
     max=$(awk -F'|' '/max_seq/ { getline; getline; gsub(/ /, "", $3); print $3; exit }' "$OUT/tokyo-check.txt")
     [[ "$max" =~ ^[0-9]+$ ]] && mark restored_max_seq "$max"
+    local b; b=$(grep -o 'BEFORE_T0=[0-9]*' "$OUT/tokyo-check.txt" | head -1 | cut -d= -f2)
+    [ -n "$b" ] && mark tokyo_before_t0 "$b"
   }
   mark check_start
   # 확인이 실패해도(11-21 시도 2: 관리자 세션 만료) 손님 복구가 먼저라 전환은 계속하고, 되돌리기 전에 다시 센다
@@ -208,6 +270,17 @@ SQL
   running_tokyo() { [ "$(in_region "$TOKYO" ecs describe-services --cluster "$CLUSTER" --services app --query 'services[0].runningCount' --output text)" = 0 ]; }
   wait_for "도쿄 앱 멈춤" 300 running_tokyo
   mark tokyo_stopped
+  if [ -n "$fis_ids" ]; then
+    mark fis_stop "$(fis_stop $fis_ids)" # 원래 NACL로. 서울 DB가 다시 보여야 대조 · 복원이 됨
+    scale_app "$SEOUL" 0 0 0 # 복원 동안 서울 앱이 DB를 쓰지 않게(앱 장애 방식과 같은 상태로)
+    # 실제 유실 = 서울에 저장됐는데(t0 이전) 도쿄로 못 넘어간 예약 (측정기 + 부하 손님 모두)
+    grep '^SELECT CONCAT' "$OUT/check.sql" >"$OUT/count.sql"
+    bash ../migration/sql.sh "$OUT/count.sql" | tee "$OUT/seoul-count.txt"
+    local sb; sb=$(grep -o 'BEFORE_T0=[0-9]*' "$OUT/seoul-count.txt" | head -1 | cut -d= -f2)
+    mark seoul_before_t0 "$sb"
+    local tb; tb=$(awk '$1 == "tokyo_before_t0" { v = $3 } END { print v }' "$OUT/marks.log") # mark의 셋째 칸이 값
+    echo "    실제 유실(t0 이전 예약, 서울 $sb − 도쿄 ${tb:-?}): $((sb - ${tb:-0}))건" | tee -a "$OUT/steps.log"
+  fi
 
   # ② 대조: 서울 옛 DB에서 도쿄에 남은 마지막 손님 쓰기 뒤 바뀐 예약을 덮기 전에 뽑아 둠 (= 도쿄가 몰랐던 새 예약 · 날짜 변경 · 취소, 고객사가 처리할 목록)
   rp=$(awk -F'\t' -v s="$max" '$2 == "write" && $3 == s && $4 >= 200 && $4 < 300 { t = $1 } END { print int(t / 1000) }' "$OUT/writer.log")
@@ -266,6 +339,8 @@ standby) standby ;;
 run) run ;;
 stop) stop "${2:-}" ;;
 seoul-up) seoul_up ;;
+cut-smoke) cut_smoke ;;
+cut-stop) fis_stop "${2:?실험 ID}" ;;
 seoul-down) scale_app "$SEOUL" 0 0 0 && echo "서울 앱 0으로. 되돌리기: bash drill/region.sh seoul-up" ;;
 *) sed -n '3,7p' "$0" >&2; exit 1 ;;
 esac
