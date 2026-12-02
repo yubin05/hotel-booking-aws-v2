@@ -1,5 +1,7 @@
 # infra 실행 절차 (2단계 이후)
 
+> **2026-12-02 계정 정리:** 프로젝트를 마쳐 모든 루트(seoul · global · tokyo · legacy · legacy-iam · security · bootstrap)를 내렸습니다. 계정은 해지하지 않고 비용이 0이 되게만 두었습니다. 남긴 것은 월 예산(실제 청구 $0.01 초과 시 이메일, Terraform 관리 밖)과 콘솔에서 만든 청구 알람(us-east-1 `Billing-EstimatedCharge-100USD`)뿐입니다. bootstrap state는 로컬(`infra/bootstrap/terraform.tfstate`, 커밋 안 함)로 옮긴 뒤 지웠습니다. 다시 하려면(v3 등) 새 계정에서 bootstrap의 backend를 s3로 되돌리고(`provider.tf` 주석) 처음부터 apply합니다. 로그 백업은 Drive `hotel-booking-results/aws-archive-20261202/`, 기록은 [03 계획](../docs/03-plan.md) 맨 아래 줄입니다. 아래 절차는 기록으로 남깁니다.
+
 매일 올리고 내리는 순서와 리전 전환(failover) · 되돌리기(failback) 방법입니다. 명령은 Git Bash 기준입니다. 왜 이렇게 했는지는 [04 설계 결정](../docs/04-decisions.md), 실제 시각과 숫자는 [03 결과 표](../docs/03-plan.md)에 있습니다.
 
 | 루트 | 들어 있는 것 | 수명 |

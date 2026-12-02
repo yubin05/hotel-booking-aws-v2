@@ -5,11 +5,7 @@ data "aws_caller_identity" "current" {
 resource "aws_s3_bucket" "tfstate" {
   bucket           = local.bucket_name
   bucket_namespace = "account-regional" # 계정별 이름 규칙 적용
-
-  # Terraform에서 해당 리소스 삭제를 막아주기 위함
-  lifecycle {
-    prevent_destroy = true
-  }
+  force_destroy    = true               # 2026-12-02 계정 정리: prevent_destroy를 풀고 state 버전까지 지움
 }
 
 # Terraform State S3 버전 관리
@@ -20,12 +16,6 @@ resource "aws_s3_bucket_versioning" "tfstate" {
     status = "Enabled"
   }
 
-  # REVIEW(참고): 버킷의 prevent_destroy만으로도 `terraform destroy` 전체가 plan에서 거부됨. 그럼 여기 한 번 더 건 건 어떤 경우를 막나? (힌트: -target, 교체)
-  # REVIEW(참고): 이 리소스가 destroy되면 버킷의 버전 관리는 실제로 어떻게 되나? (provider 문서) 답을 아래 주석에
-  # Terraform에서 해당 리소스 삭제를 막아주기 위함
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 # Terraform State S3 공개 차단

@@ -7,6 +7,7 @@ resource "aws_ecr_repository" "app" {
   provider             = aws.seoul          # 평소 운영 리전
   name                 = local.project_name # 서울 · 도쿄 같은 이름 (ADR-030)
   image_tag_mutability = "IMMUTABLE"        # 커밋 SHA 태그는 한 번 올리면 바뀌지 않음 (ADR-022)
+  force_delete         = true               # 2026-12-02 계정 정리: 이미지가 있어도 지움
 
   image_scanning_configuration {
     scan_on_push = true # 올릴 때 기본 취약점 스캔 (02 5절)
@@ -18,6 +19,7 @@ resource "aws_ecr_repository" "app_tokyo" {
   # provider를 안 적으면 이 루트의 기본 provider(도쿄)
   name                 = aws_ecr_repository.app.name
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = true
 
   image_scanning_configuration {
     scan_on_push = true

@@ -12,11 +12,13 @@ resource "aws_s3_bucket" "photos" {
   provider         = aws.seoul
   bucket           = local.photos_bucket
   bucket_namespace = "account-regional"
+  force_destroy    = true # 2026-12-02 계정 정리 (사진은 scripts/photos로 다시 만듦)
 }
 
 resource "aws_s3_bucket" "photos_tokyo" {
   bucket           = local.photos_bucket_tokyo
   bucket_namespace = "account-regional"
+  force_destroy    = true
 }
 
 # 복제는 양쪽 모두 버전 관리가 켜져 있어야 함

@@ -4,6 +4,7 @@
 resource "aws_s3_bucket" "audit_logs" {
   bucket           = local.audit_logs_bucket
   bucket_namespace = "account-regional"
+  force_destroy    = true # 2026-12-02 계정 정리 (로그는 Drive에 백업)
 }
 
 resource "aws_s3_bucket_public_access_block" "audit_logs" {
